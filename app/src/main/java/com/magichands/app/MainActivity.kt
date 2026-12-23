@@ -116,6 +116,8 @@ class MainActivity : ComponentActivity() {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
                     val analysis = ImageAnalysis.Builder()
+                        // Lower analysis resolution reduces per-frame work; preview stays full quality.
+                        .setTargetResolution(android.util.Size(480, 360))
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                         .build()
@@ -154,11 +156,11 @@ class MainActivity : ComponentActivity() {
                 for (x in 0 until image.width) {
                     val i = y * plane.rowStride + x * plane.pixelStride
                     if (i + 2 < bytes.size) {
-                        pixels[y * image.width + x] = Color.rgb(
-                            bytes[i].toInt() and 255,
-                            bytes[i + 1].toInt() and 255,
-                            bytes[i + 2].toInt() and 255
-                        )
+                        val red = bytes[i].toInt() and 255
+                        val green = bytes[i + 1].toInt() and 255
+                        val blue = bytes[i + 2].toInt() and 255
+                        pixels[y * image.width + x] =
+                            (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
                     }
                 }
             }
