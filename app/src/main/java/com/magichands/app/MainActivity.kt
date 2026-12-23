@@ -249,6 +249,10 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
     @Volatile private var targetY = 0f
     @Volatile private var targetHandWidth = 0.25f
     @Volatile private var visible = false
+    @Volatile private var lastSeenAt = 0L
+    @Volatile private var lastUpdateAt = 0L
+    @Volatile private var velocityX = 0f
+    @Volatile private var velocityY = 0f
 
     private var smoothX = 0f
     private var smoothY = 0f
@@ -295,20 +299,48 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
     init { setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
 
     fun updatePalm(x: Float, y: Float, handWidth: Float, show: Boolean) {
-        targetX = x
-        targetY = y
-        targetHandWidth = handWidth.coerceIn(0.12f, 0.65f)
-        visible = show
+        val now = SystemClock.uptimeMillis()
+        if (show) {
+            val previousTime = lastUpdateAt
+            val dt = now - previousTime
+            if (previousTime > 0L && dt in 8L..120L) {
+                val measuredVX = ((x - targetX) / dt).coerceIn(-0.0018f, 0.0018f)
+                val measuredVY = ((y - targetY) / dt).coerceIn(-0.0018f, 0.0018f)
+                velocityX = velocityX * 0.35f + measuredVX * 0.65f
+                velocityY = velocityY * 0.35f + measuredVY * 0.65f
+            } else {
+                velocityX = 0f
+                velocityY = 0f
+            }
+            targetX = x
+            targetY = y
+            targetHandWidth = handWidth.coerceIn(0.12f, 0.65f)
+            lastUpdateAt = now
+            lastSeenAt = now
+            visible = true
+        } else {
+            // A missed detector frame must not immediately make the spell disappear.
+            visible = now - lastSeenAt <= 260L
+        }
         postInvalidateOnAnimation()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!visible || width == 0 || height == 0) return
+        val now = SystemClock.uptimeMillis()
+        if (width == 0 || height == 0) return
+        if (!visible || now - lastSeenAt > 260L) {
+            visible = false
+            return
+        }
 
-        val elapsed = (SystemClock.uptimeMillis() - startTime) / 1000f
-        val desiredX = targetX * width
-        val desiredY = targetY * height
+        val elapsed = (now - startTime) / 1000f
+        // Briefly predict motion between detector frames to reduce visible stepping.
+        val predictionMs = (now - lastUpdateAt).coerceIn(0L, 70L).toFloat()
+        val predictedX = (targetX + velocityX * predictionMs).coerceIn(0f, 1f)
+        val predictedY = (targetY + velocityY * predictionMs).coerceIn(0f, 1f)
+        val desiredX = predictedX * width
+        val desiredY = predictedY * height
         val minSide = minOf(width, height).toFloat()
         val desiredRadius = (width * targetHandWidth * 0.88f)
             .coerceIn(minSide * 0.17f, minSide * 0.34f)
