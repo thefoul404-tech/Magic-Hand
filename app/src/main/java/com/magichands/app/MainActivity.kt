@@ -25,6 +25,8 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.cos
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
@@ -190,26 +192,39 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
     @Volatile private var palmX = 0f
     @Volatile private var palmY = 0f
     @Volatile private var visible = false
+    private val startTime = SystemClock.uptimeMillis()
 
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.CYAN
-        setShadowLayer(34f, 0f, 0f, Color.CYAN)
+        color = Color.rgb(255, 145, 35)
+        setShadowLayer(28f, 0f, 0f, Color.rgb(255, 105, 15))
     }
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val outerRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-        color = Color.rgb(70, 230, 255)
-        setShadowLayer(14f, 0f, 0f, Color.CYAN)
+        strokeWidth = 3.5f
+        color = Color.rgb(255, 174, 65)
+        setShadowLayer(12f, 0f, 0f, Color.rgb(255, 115, 20))
     }
-    private val detail = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val fineRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
-        color = Color.MAGENTA
+        strokeWidth = 1.7f
+        color = Color.rgb(255, 218, 145)
     }
-    private val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        setShadowLayer(20f, 0f, 0f, Color.CYAN)
+    private val runePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+        strokeCap = Paint.Cap.ROUND
+        color = Color.rgb(255, 190, 90)
+        setShadowLayer(7f, 0f, 0f, Color.rgb(255, 125, 25))
     }
+    private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 218, 150)
+        setShadowLayer(9f, 0f, 0f, Color.rgb(255, 125, 25))
+    }
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(255, 238, 195)
+        setShadowLayer(15f, 0f, 0f, Color.rgb(255, 145, 35))
+    }
+    private val oval = android.graphics.RectF()
 
     init { setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
 
@@ -217,24 +232,128 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
         palmX = x
         palmY = y
         visible = show
-        postInvalidate()
+        postInvalidateOnAnimation()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!visible) return
+        if (!visible || width == 0 || height == 0) return
+
+        val elapsed = (SystemClock.uptimeMillis() - startTime) / 1000f
         val cx = palmX * width
         val cy = palmY * height
-        val radius = minOf(width, height) * 0.075f
-        canvas.drawCircle(cx, cy, radius * 1.5f, glow)
-        canvas.drawCircle(cx, cy, radius, ring)
-        canvas.drawCircle(cx, cy, radius * 0.68f, detail)
-        canvas.drawCircle(cx, cy, radius * 0.23f, core)
-        val oval = android.graphics.RectF(
-            cx - radius * 1.3f, cy - radius * 1.3f,
-            cx + radius * 1.3f, cy + radius * 1.3f
+        val radius = minOf(width, height) * 0.115f
+
+        // Soft glow beneath the spell circle.
+        canvas.drawCircle(cx, cy, radius * 1.22f, glow)
+
+        // Three rings rotate at different speeds and in opposite directions.
+        canvas.save()
+        canvas.rotate(elapsed * 42f, cx, cy)
+        canvas.drawCircle(cx, cy, radius, outerRing)
+        canvas.drawCircle(cx, cy, radius * 0.84f, fineRing)
+        drawRadialMarks(canvas, cx, cy, radius * 0.91f, 32, radius * 0.075f)
+        drawRunes(canvas, cx, cy, radius * 0.72f, 12, elapsed)
+        canvas.restore()
+
+        canvas.save()
+        canvas.rotate(-elapsed * 68f, cx, cy)
+        canvas.drawCircle(cx, cy, radius * 0.59f, runePaint)
+        drawRadialMarks(canvas, cx, cy, radius * 0.59f, 16, radius * 0.12f)
+        canvas.restore()
+
+        canvas.save()
+        canvas.rotate(elapsed * 105f, cx, cy)
+        canvas.drawCircle(cx, cy, radius * 0.36f, fineRing)
+        canvas.drawArc(
+            cx - radius * 1.13f, cy - radius * 1.13f,
+            cx + radius * 1.13f, cy + radius * 1.13f,
+            18f, 78f, false, runePaint
         )
-        canvas.drawArc(oval, -35f, 105f, false, detail)
-        canvas.drawArc(oval, 145f, 105f, false, ring)
+        canvas.drawArc(
+            cx - radius * 1.13f, cy - radius * 1.13f,
+            cx + radius * 1.13f, cy + radius * 1.13f,
+            198f, 78f, false, runePaint
+        )
+        canvas.restore()
+
+        // Orbiting sparks and small particles.
+        for (i in 0 until 26) {
+            val phase = i * (Math.PI.toFloat() * 2f / 26f)
+            val speed = if (i % 2 == 0) 0.9f else -0.68f
+            val angle = phase + elapsed * speed
+            val orbit = radius * (0.78f + 0.34f * ((i % 5) / 4f))
+            val pulse = 0.65f + 0.35f * sin(elapsed * 4f + phase)
+            val px = cx + cos(angle) * orbit
+            val py = cy + sin(angle) * orbit
+            particlePaint.alpha = (130 + 125 * pulse).toInt().coerceIn(0, 255)
+            canvas.drawCircle(px, py, 1.5f + 2.1f * pulse, particlePaint)
+
+            // Short outward-moving sparks.
+            val trail = 5f + 9f * (0.5f + 0.5f * sin(elapsed * 3f + phase))
+            canvas.drawLine(
+                px, py,
+                px + cos(angle) * trail,
+                py + sin(angle) * trail,
+                fineRing
+            )
+        }
+
+        canvas.drawCircle(cx, cy, radius * 0.105f, corePaint)
+        canvas.drawCircle(cx, cy, radius * 0.045f, fineRing)
+
+        // Keep the effect animated while a hand is visible.
+        postInvalidateDelayed(16L)
+    }
+
+    private fun drawRadialMarks(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        ringRadius: Float,
+        count: Int,
+        markLength: Float
+    ) {
+        for (i in 0 until count) {
+            val angle = (Math.PI.toFloat() * 2f * i / count)
+            val inner = ringRadius - markLength * if (i % 4 == 0) 1.55f else 0.65f
+            val outer = ringRadius + markLength * if (i % 4 == 0) 0.45f else 0.2f
+            canvas.drawLine(
+                cx + cos(angle) * inner,
+                cy + sin(angle) * inner,
+                cx + cos(angle) * outer,
+                cy + sin(angle) * outer,
+                runePaint
+            )
+        }
+    }
+
+    private fun drawRunes(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        runeRadius: Float,
+        count: Int,
+        elapsed: Float
+    ) {
+        for (i in 0 until count) {
+            val angle = (Math.PI.toFloat() * 2f * i / count)
+            val x = cx + cos(angle) * runeRadius
+            val y = cy + sin(angle) * runeRadius
+            val tangentX = -sin(angle)
+            val tangentY = cos(angle)
+            val size = 5f + (i % 3) * 1.5f
+            canvas.drawLine(
+                x - tangentX * size, y - tangentY * size,
+                x + tangentX * size, y + tangentY * size,
+                runePaint
+            )
+            canvas.drawLine(
+                x, y,
+                x + cos(angle + 0.55f) * size,
+                y + sin(angle + 0.55f) * size,
+                fineRing
+            )
+        }
     }
 }
