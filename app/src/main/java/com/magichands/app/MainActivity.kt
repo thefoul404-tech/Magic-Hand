@@ -351,7 +351,6 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
             smoothRadius = desiredRadius
         }
         // Adaptive smoothing: less lag during movement, more stability when nearly still.
-        val now = SystemClock.uptimeMillis()
         val deltaMs = if (lastDrawTime == 0L) 16L else (now - lastDrawTime).coerceIn(1L, 50L)
         lastDrawTime = now
         val dx = desiredX - smoothX
