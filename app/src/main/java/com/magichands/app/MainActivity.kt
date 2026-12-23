@@ -22,9 +22,8 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import com.google.mediapipe.framework.image.MediaImageBuilder
+import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.ExecutorService
@@ -118,6 +117,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                         .build()
                     analysis.setAnalyzer(cameraExecutor) { analyzeFrame(it) }
                     provider.unbindAll()
@@ -143,15 +143,41 @@ class MainActivity : ComponentActivity() {
     private fun analyzeFrame(image: ImageProxy) {
         try {
             val detector = handLandmarker ?: return
-            val mediaImage = image.image ?: return
-            // Use CameraX's native image buffer directly; avoid per-frame bitmap conversion.
-            val mpImage = MediaImageBuilder(mediaImage).build()
-            val imageOptions = ImageProcessingOptions.builder()
-                .setRotationDegrees(image.imageInfo.rotationDegrees)
-                .build()
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            buffer.rewind()
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            val pixels = IntArray(image.width * image.height)
+
+            for (y in 0 until image.height) {
+                for (x in 0 until image.width) {
+                    val i = y * plane.rowStride + x * plane.pixelStride
+                    if (i + 2 < bytes.size) {
+                        pixels[y * image.width + x] = Color.rgb(
+                            bytes[i].toInt() and 255,
+                            bytes[i + 1].toInt() and 255,
+                            bytes[i + 2].toInt() and 255
+                        )
+                    }
+                }
+            }
+
+            val source = android.graphics.Bitmap.createBitmap(
+                pixels, image.width, image.height, android.graphics.Bitmap.Config.ARGB_8888
+            )
+            val rotation = android.graphics.Matrix().apply {
+                postRotate(image.imageInfo.rotationDegrees.toFloat())
+            }
+            val upright = android.graphics.Bitmap.createBitmap(
+                source, 0, 0, source.width, source.height, rotation, true
+            )
+            source.recycle()
+
+            val mpImage = BitmapImageBuilder(upright).build()
             val timestamp = maxOf(SystemClock.uptimeMillis(), lastTimestamp + 1)
             lastTimestamp = timestamp
-            val result = detector.detectForVideo(mpImage, imageOptions, timestamp)
+            val result = detector.detectForVideo(mpImage, timestamp)
             val hand = result.landmarks().firstOrNull()
 
             if (hand != null && hand.size > 17) {
@@ -172,6 +198,7 @@ class MainActivity : ComponentActivity() {
                 overlay.updatePalm(0f, 0f, 0f, false)
                 setStatus("MAGIC HANDS • CARI TANGAN...")
             }
+            upright.recycle()
         } catch (_: Exception) {
             // Abaikan frame yang gagal; frame berikutnya tetap diproses.
         } finally {
@@ -289,7 +316,7 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
             smoothY = desiredY
             smoothRadius = desiredRadius
         }
-        // Adaptive smoothing: react faster to quick hand movement, stay calm when still.
+        // Adaptive smoothing: less lag during movement, more stability when nearly still.
         val now = SystemClock.uptimeMillis()
         val deltaMs = if (lastDrawTime == 0L) 16L else (now - lastDrawTime).coerceIn(1L, 50L)
         lastDrawTime = now
