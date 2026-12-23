@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var cameraFps = 0f
     @Volatile private var trackingFps = 0f
     @Volatile private var detectionLatencyMs = 0f
+    @Volatile private var preparationLatencyMs = 0f
     private var cameraFramesWindow = 0
     private var trackingFramesWindow = 0
     private var fpsWindowStart = 0L
@@ -79,7 +80,7 @@ class MainActivity : ComponentActivity() {
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         root.addView(statusText)
         diagnosticsText = TextView(this).apply {
-            text = "CAM: -- FPS  TRACK: -- FPS\nDETECT: -- ms  RENDER: -- FPS"
+            text = "CAM: -- FPS  TRACK: -- FPS\nPREP: -- ms  DETECT: -- ms\nRENDER: -- FPS"
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(Color.WHITE)
@@ -172,6 +173,7 @@ class MainActivity : ComponentActivity() {
         cameraFramesWindow++
         try {
             val detector = handLandmarker ?: return
+            val preparationStart = SystemClock.elapsedRealtimeNanos()
             val plane = image.planes[0]
             val buffer = plane.buffer
             buffer.rewind()
@@ -204,6 +206,7 @@ class MainActivity : ComponentActivity() {
             source.recycle()
 
             val mpImage = BitmapImageBuilder(upright).build()
+            preparationLatencyMs = (SystemClock.elapsedRealtimeNanos() - preparationStart) / 1_000_000f
             val timestamp = maxOf(SystemClock.uptimeMillis(), lastTimestamp + 1)
             lastTimestamp = timestamp
             val detectionStart = SystemClock.elapsedRealtimeNanos()
@@ -254,9 +257,10 @@ class MainActivity : ComponentActivity() {
             lastDiagnosticsUpdate = now
             val report = String.format(
                 java.util.Locale.US,
-                "CAM: %.1f FPS  TRACK: %.1f FPS\nDETECT: %.1f ms  RENDER: %.1f FPS",
+                "CAM: %.1f FPS  TRACK: %.1f FPS\nPREP: %.1f ms  DETECT: %.1f ms\nRENDER: %.1f FPS",
                 cameraFps,
                 trackingFps,
+                preparationLatencyMs,
                 detectionLatencyMs,
                 overlay.renderFps
             )
