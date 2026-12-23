@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         root.addView(statusText)
         diagnosticsText = TextView(this).apply {
-            text = "CAM: -- FPS  TRACK: -- FPS\\nDETECT: -- ms  RENDER: -- FPS"
+            text = "CAM: -- FPS  TRACK: -- FPS\nDETECT: -- ms  RENDER: -- FPS"
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
             setTextColor(Color.WHITE)
@@ -167,7 +167,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun analyzeFrame(image: ImageProxy) {\n        val frameStart = SystemClock.elapsedRealtime()\n        cameraFramesWindow++\n        try {\n            val detector = handLandmarker ?: return
+    private fun analyzeFrame(image: ImageProxy) {
+        val frameStart = SystemClock.elapsedRealtime()\n        cameraFramesWindow++\n        try {\n            val detector = handLandmarker ?: return
             val plane = image.planes[0]
             val buffer = plane.buffer
             buffer.rewind()
@@ -250,7 +251,7 @@ class MainActivity : ComponentActivity() {
             lastDiagnosticsUpdate = now
             val report = String.format(
                 java.util.Locale.US,
-                "CAM: %.1f FPS  TRACK: %.1f FPS\\nDETECT: %.1f ms  RENDER: %.1f FPS",
+                "CAM: %.1f FPS  TRACK: %.1f FPS\nDETECT: %.1f ms  RENDER: %.1f FPS",
                 cameraFps,
                 trackingFps,
                 detectionLatencyMs,
