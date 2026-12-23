@@ -7,11 +7,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -19,20 +22,25 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.MediaImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 class MainActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var statusText: TextView
+    private lateinit var flashButton: Button
     private lateinit var overlay: MagicOverlayView
+    private var activeCamera: Camera? = null
+    private var flashEnabled = false
     private lateinit var cameraExecutor: ExecutorService
     private var handLandmarker: HandLandmarker? = null
     @Volatile private var lastTimestamp = 0L
@@ -63,6 +71,20 @@ class MainActivity : ComponentActivity() {
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         root.addView(statusText)
+        flashButton = Button(this).apply {
+            text = "FLASH: OFF"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.argb(190, 35, 25, 18))
+            setOnClickListener { toggleFlash() }
+        }
+        val flashParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply { setMargins(12, 12, 16, 12) }
+        root.addView(flashButton, flashParams)
         setContentView(root)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
@@ -96,13 +118,20 @@ class MainActivity : ComponentActivity() {
                     }
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                         .build()
                     analysis.setAnalyzer(cameraExecutor) { analyzeFrame(it) }
                     provider.unbindAll()
-                    provider.bindToLifecycle(
+                    activeCamera = provider.bindToLifecycle(
                         this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis
                     )
+                    flashEnabled = false
+                    if (activeCamera?.cameraInfo?.hasFlashUnit() == true) {
+                        flashButton.isEnabled = true
+                        flashButton.text = "FLASH: OFF"
+                    } else {
+                        flashButton.isEnabled = false
+                        flashButton.text = "FLASH: N/A"
+                    }
                     setStatus("MAGIC HANDS • ARAHKAN SATU TANGAN")
                 } catch (e: Exception) {
                     setStatus("Kamera gagal dibuka: ${e.message}")
@@ -114,41 +143,15 @@ class MainActivity : ComponentActivity() {
     private fun analyzeFrame(image: ImageProxy) {
         try {
             val detector = handLandmarker ?: return
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            buffer.rewind()
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
-            val pixels = IntArray(image.width * image.height)
-
-            for (y in 0 until image.height) {
-                for (x in 0 until image.width) {
-                    val i = y * plane.rowStride + x * plane.pixelStride
-                    if (i + 2 < bytes.size) {
-                        pixels[y * image.width + x] = Color.rgb(
-                            bytes[i].toInt() and 255,
-                            bytes[i + 1].toInt() and 255,
-                            bytes[i + 2].toInt() and 255
-                        )
-                    }
-                }
-            }
-
-            val source = android.graphics.Bitmap.createBitmap(
-                pixels, image.width, image.height, android.graphics.Bitmap.Config.ARGB_8888
-            )
-            val rotation = android.graphics.Matrix().apply {
-                postRotate(image.imageInfo.rotationDegrees.toFloat())
-            }
-            val upright = android.graphics.Bitmap.createBitmap(
-                source, 0, 0, source.width, source.height, rotation, true
-            )
-            source.recycle()
-
-            val mpImage = BitmapImageBuilder(upright).build()
+            val mediaImage = image.image ?: return
+            // Use CameraX's native image buffer directly; avoid per-frame bitmap conversion.
+            val mpImage = MediaImageBuilder(mediaImage).build()
+            val imageOptions = ImageProcessingOptions.builder()
+                .setRotationDegrees(image.imageInfo.rotationDegrees)
+                .build()
             val timestamp = maxOf(SystemClock.uptimeMillis(), lastTimestamp + 1)
             lastTimestamp = timestamp
-            val result = detector.detectForVideo(mpImage, timestamp)
+            val result = detector.detectForVideo(mpImage, imageOptions, timestamp)
             val hand = result.landmarks().firstOrNull()
 
             if (hand != null && hand.size > 17) {
@@ -169,12 +172,31 @@ class MainActivity : ComponentActivity() {
                 overlay.updatePalm(0f, 0f, 0f, false)
                 setStatus("MAGIC HANDS • CARI TANGAN...")
             }
-            upright.recycle()
         } catch (_: Exception) {
             // Abaikan frame yang gagal; frame berikutnya tetap diproses.
         } finally {
             image.close()
         }
+    }
+
+    private fun toggleFlash() {
+        val cam = activeCamera ?: return
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            flashButton.text = "FLASH: N/A"
+            return
+        }
+        val requestedState = !flashEnabled
+        val future = cam.cameraControl.enableTorch(requestedState)
+        future.addListener({
+            try {
+                future.get()
+                flashEnabled = requestedState
+                flashButton.text = if (flashEnabled) "FLASH: ON" else "FLASH: OFF"
+            } catch (_: Exception) {
+                flashButton.text = if (flashEnabled) "FLASH: ON" else "FLASH: OFF"
+                setStatus("Flash tidak dapat diaktifkan.")
+            }
+        }, ContextCompat.getMainExecutor(this))
     }
 
     private fun setStatus(message: String) {
@@ -202,6 +224,7 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
     private var smoothX = 0f
     private var smoothY = 0f
     private var smoothRadius = 0f
+    private var lastDrawTime = 0L
     private val startTime = SystemClock.uptimeMillis()
 
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -266,10 +289,18 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
             smoothY = desiredY
             smoothRadius = desiredRadius
         }
-        // Smooth tracking prevents the spell from looking rigid or jittery.
-        smoothX += (desiredX - smoothX) * 0.34f
-        smoothY += (desiredY - smoothY) * 0.34f
-        smoothRadius += (desiredRadius - smoothRadius) * 0.12f
+        // Adaptive smoothing: react faster to quick hand movement, stay calm when still.
+        val now = SystemClock.uptimeMillis()
+        val deltaMs = if (lastDrawTime == 0L) 16L else (now - lastDrawTime).coerceIn(1L, 50L)
+        lastDrawTime = now
+        val dx = desiredX - smoothX
+        val dy = desiredY - smoothY
+        val speed = sqrt(dx * dx + dy * dy) / (deltaMs / 1000f)
+        val timeConstant = if (speed > minSide * 0.65f) 0.022f else 0.055f
+        val alpha = (1f - exp(-(deltaMs / 1000f) / timeConstant)).coerceIn(0.18f, 0.92f)
+        smoothX += dx * alpha
+        smoothY += dy * alpha
+        smoothRadius += (desiredRadius - smoothRadius) * 0.18f
 
         val cx = smoothX
         val cy = smoothY
