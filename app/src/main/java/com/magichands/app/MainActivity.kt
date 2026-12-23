@@ -36,6 +36,7 @@ import kotlin.math.sqrt
 class MainActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var statusText: TextView
+    private lateinit var diagnosticsText: TextView
     private lateinit var flashButton: Button
     private lateinit var overlay: MagicOverlayView
     private var activeCamera: Camera? = null
@@ -44,6 +45,13 @@ class MainActivity : ComponentActivity() {
     private var handLandmarker: HandLandmarker? = null
     @Volatile private var lastTimestamp = 0L
     @Volatile private var lastStatus = ""
+    @Volatile private var cameraFps = 0f
+    @Volatile private var trackingFps = 0f
+    @Volatile private var detectionLatencyMs = 0f
+    private var cameraFramesWindow = 0
+    private var trackingFramesWindow = 0
+    private var fpsWindowStart = 0L
+    private var lastDiagnosticsUpdate = 0L
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -70,6 +78,23 @@ class MainActivity : ComponentActivity() {
         root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         root.addView(statusText)
+        diagnosticsText = TextView(this).apply {
+            text = "CAM: -- FPS  TRACK: -- FPS\\nDETECT: -- ms  RENDER: -- FPS"
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(Color.WHITE)
+            setPadding(18, 12, 18, 12)
+            setBackgroundColor(Color.argb(165, 12, 12, 18))
+        }
+        val diagnosticsParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply {
+            val margin = (12 * resources.displayMetrics.density).toInt()
+            setMargins(margin, (66 * resources.displayMetrics.density).toInt(), margin, margin)
+        }
+        root.addView(diagnosticsText, diagnosticsParams)
         flashButton = Button(this).apply {
             text = "FLASH: OFF"
             textSize = 12f
@@ -142,9 +167,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun analyzeFrame(image: ImageProxy) {
-        try {
-            val detector = handLandmarker ?: return
+    private fun analyzeFrame(image: ImageProxy) {\n        val frameStart = SystemClock.elapsedRealtime()\n        cameraFramesWindow++\n        try {\n            val detector = handLandmarker ?: return
             val plane = image.planes[0]
             val buffer = plane.buffer
             buffer.rewind()
@@ -179,7 +202,10 @@ class MainActivity : ComponentActivity() {
             val mpImage = BitmapImageBuilder(upright).build()
             val timestamp = maxOf(SystemClock.uptimeMillis(), lastTimestamp + 1)
             lastTimestamp = timestamp
+            val detectionStart = SystemClock.elapsedRealtimeNanos()
             val result = detector.detectForVideo(mpImage, timestamp)
+            detectionLatencyMs = (SystemClock.elapsedRealtimeNanos() - detectionStart) / 1_000_000f
+            trackingFramesWindow++
             val hand = result.landmarks().firstOrNull()
 
             if (hand != null && hand.size > 17) {
@@ -205,6 +231,34 @@ class MainActivity : ComponentActivity() {
             // Abaikan frame yang gagal; frame berikutnya tetap diproses.
         } finally {
             image.close()
+            updatePerformanceMetrics(frameStart)
+        }
+    }
+
+    private fun updatePerformanceMetrics(frameStart: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (fpsWindowStart == 0L) fpsWindowStart = now
+        val windowDuration = now - fpsWindowStart
+        if (windowDuration >= 1000L) {
+            cameraFps = cameraFramesWindow * 1000f / windowDuration
+            trackingFps = trackingFramesWindow * 1000f / windowDuration
+            cameraFramesWindow = 0
+            trackingFramesWindow = 0
+            fpsWindowStart = now
+        }
+        if (now - lastDiagnosticsUpdate >= 500L) {
+            lastDiagnosticsUpdate = now
+            val report = String.format(
+                java.util.Locale.US,
+                "CAM: %.1f FPS  TRACK: %.1f FPS\\nDETECT: %.1f ms  RENDER: %.1f FPS",
+                cameraFps,
+                trackingFps,
+                detectionLatencyMs,
+                overlay.renderFps
+            )
+            runOnUiThread {
+                if (!isFinishing) diagnosticsText.text = report
+            }
         }
     }
 
@@ -259,6 +313,10 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
     private var smoothRadius = 0f
     private var lastDrawTime = 0L
     private val startTime = SystemClock.uptimeMillis()
+    private var renderFramesWindow = 0
+    private var renderWindowStart = 0L
+    @Volatile var renderFps = 0f
+        private set
 
     private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(255, 125, 24)
@@ -332,6 +390,15 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
         if (!visible || now - lastSeenAt > 550L) {
             visible = false
             return
+        }
+
+        if (renderWindowStart == 0L) renderWindowStart = now
+        renderFramesWindow++
+        val renderWindowDuration = now - renderWindowStart
+        if (renderWindowDuration >= 1000L) {
+            renderFps = renderFramesWindow * 1000f / renderWindowDuration
+            renderFramesWindow = 0
+            renderWindowStart = now
         }
 
         val elapsed = (now - startTime) / 1000f
