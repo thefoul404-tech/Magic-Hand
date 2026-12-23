@@ -166,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 overlay.updatePalm(x / points.size, y / points.size, palmWidth, true)
                 setStatus("MAGIC HANDS • TANGAN TERDETEKSI")
             } else {
-                overlay.updatePalm(0f, 0f, false)
+                overlay.updatePalm(0f, 0f, 0f, false)
                 setStatus("MAGIC HANDS • CARI TANGAN...")
             }
             upright.recycle()
