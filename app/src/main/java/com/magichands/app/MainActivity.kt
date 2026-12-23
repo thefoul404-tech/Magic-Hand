@@ -319,8 +319,8 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
             lastSeenAt = now
             visible = true
         } else {
-            // A missed detector frame must not immediately make the spell disappear.
-            visible = now - lastSeenAt <= 260L
+            // Keep the last valid spell visible through short detector dropouts.
+            visible = now - lastSeenAt <= 550L
         }
         postInvalidateOnAnimation()
     }
@@ -329,7 +329,7 @@ private class MagicOverlayView(context: android.content.Context) : View(context)
         super.onDraw(canvas)
         val now = SystemClock.uptimeMillis()
         if (width == 0 || height == 0) return
-        if (!visible || now - lastSeenAt > 260L) {
+        if (!visible || now - lastSeenAt > 550L) {
             visible = false
             return
         }
