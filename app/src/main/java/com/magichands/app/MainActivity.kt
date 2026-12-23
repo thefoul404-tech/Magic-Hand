@@ -14,6 +14,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 
+// MAGIC HANDS: titik awal implementasi deteksi tangan satu tangan.
 class MainActivity : ComponentActivity() {
 
     private lateinit var previewView: PreviewView
