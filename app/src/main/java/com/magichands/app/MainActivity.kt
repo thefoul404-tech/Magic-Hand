@@ -168,7 +168,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun analyzeFrame(image: ImageProxy) {
-        val frameStart = SystemClock.elapsedRealtime()\n        cameraFramesWindow++\n        try {\n            val detector = handLandmarker ?: return
+        val frameStart = SystemClock.elapsedRealtime()
+        cameraFramesWindow++
+        try {
+            val detector = handLandmarker ?: return
             val plane = image.planes[0]
             val buffer = plane.buffer
             buffer.rewind()
