@@ -24,6 +24,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.ExecutorService
@@ -171,47 +172,27 @@ class MainActivity : ComponentActivity() {
     private fun analyzeFrame(image: ImageProxy) {
         val frameStart = SystemClock.elapsedRealtime()
         cameraFramesWindow++
+        var frameBitmap: android.graphics.Bitmap? = null
         try {
             val detector = handLandmarker ?: return
             val preparationStart = SystemClock.elapsedRealtimeNanos()
-            val plane = image.planes[0]
-            val buffer = plane.buffer
-            buffer.rewind()
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
-            val pixels = IntArray(image.width * image.height)
 
-            for (y in 0 until image.height) {
-                for (x in 0 until image.width) {
-                    val i = y * plane.rowStride + x * plane.pixelStride
-                    if (i + 2 < bytes.size) {
-                        val red = bytes[i].toInt() and 255
-                        val green = bytes[i + 1].toInt() and 255
-                        val blue = bytes[i + 2].toInt() and 255
-                        pixels[y * image.width + x] =
-                            (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
-                    }
-                }
-            }
+            // CameraX performs the pixel-format conversion; MediaPipe applies rotation
+            // through ImageProcessingOptions without allocating a second rotated Bitmap.
+            frameBitmap = image.toBitmap()
+            val mpImage = BitmapImageBuilder(frameBitmap!!).build()
+            val imageProcessingOptions = ImageProcessingOptions.builder()
+                .setRotationDegrees(image.imageInfo.rotationDegrees)
+                .build()
 
-            val source = android.graphics.Bitmap.createBitmap(
-                pixels, image.width, image.height, android.graphics.Bitmap.Config.ARGB_8888
-            )
-            val rotation = android.graphics.Matrix().apply {
-                postRotate(image.imageInfo.rotationDegrees.toFloat())
-            }
-            val upright = android.graphics.Bitmap.createBitmap(
-                source, 0, 0, source.width, source.height, rotation, true
-            )
-            source.recycle()
-
-            val mpImage = BitmapImageBuilder(upright).build()
-            preparationLatencyMs = (SystemClock.elapsedRealtimeNanos() - preparationStart) / 1_000_000f
+            preparationLatencyMs =
+                (SystemClock.elapsedRealtimeNanos() - preparationStart) / 1_000_000f
             val timestamp = maxOf(SystemClock.uptimeMillis(), lastTimestamp + 1)
             lastTimestamp = timestamp
             val detectionStart = SystemClock.elapsedRealtimeNanos()
-            val result = detector.detectForVideo(mpImage, timestamp)
-            detectionLatencyMs = (SystemClock.elapsedRealtimeNanos() - detectionStart) / 1_000_000f
+            val result = detector.detectForVideo(mpImage, imageProcessingOptions, timestamp)
+            detectionLatencyMs =
+                (SystemClock.elapsedRealtimeNanos() - detectionStart) / 1_000_000f
             trackingFramesWindow++
             val hand = result.landmarks().firstOrNull()
 
@@ -233,10 +214,10 @@ class MainActivity : ComponentActivity() {
                 overlay.updatePalm(0f, 0f, 0f, false)
                 setStatus("MAGIC HANDS • CARI TANGAN...")
             }
-            upright.recycle()
         } catch (_: Exception) {
             // Abaikan frame yang gagal; frame berikutnya tetap diproses.
         } finally {
+            frameBitmap?.recycle()
             image.close()
             updatePerformanceMetrics(frameStart)
         }
