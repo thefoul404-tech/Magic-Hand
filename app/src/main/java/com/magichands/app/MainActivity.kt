@@ -208,7 +208,36 @@ class MainActivity : ComponentActivity() {
                     (hand[5].x() - hand[17].x()) * (hand[5].x() - hand[17].x()) +
                     (hand[5].y() - hand[17].y()) * (hand[5].y() - hand[17].y())
                 )
-                overlay.updatePalm(x / points.size, y / points.size, palmWidth, true)
+                val viewWidth = previewView.width.coerceAtLeast(1)
+                val viewHeight = previewView.height.coerceAtLeast(1)
+                val mappedPoints = points.map { point ->
+                    mapLandmarkToPreview(
+                        hand[point].x(),
+                        hand[point].y(),
+                        image.width,
+                        image.height,
+                        image.imageInfo.rotationDegrees,
+                        viewWidth,
+                        viewHeight
+                    )
+                }
+                val centerX = mappedPoints.sumOf { it.first.toDouble() }.toFloat() / mappedPoints.size
+                val centerY = mappedPoints.sumOf { it.second.toDouble() }.toFloat() / mappedPoints.size
+
+                val mappedThumbSide = mapLandmarkToPreview(
+                    hand[5].x(), hand[5].y(), image.width, image.height,
+                    image.imageInfo.rotationDegrees, viewWidth, viewHeight
+                )
+                val mappedPinkySide = mapLandmarkToPreview(
+                    hand[17].x(), hand[17].y(), image.width, image.height,
+                    image.imageInfo.rotationDegrees, viewWidth, viewHeight
+                )
+                val screenPalmWidth = sqrt(
+                    ((mappedThumbSide.first - mappedPinkySide.first) * viewWidth).let { it * it } +
+                    ((mappedThumbSide.second - mappedPinkySide.second) * viewHeight).let { it * it }
+                ) / viewWidth
+
+                overlay.updatePalm(centerX, centerY, screenPalmWidth, true)
                 setStatus("MAGIC HANDS • TANGAN TERDETEKSI")
             } else {
                 overlay.updatePalm(0f, 0f, 0f, false)
@@ -221,6 +250,36 @@ class MainActivity : ComponentActivity() {
             image.close()
             updatePerformanceMetrics(frameStart)
         }
+    }
+
+    /**
+     * MediaPipe landmarks are normalized in the rotated image coordinate space.
+     * Map that space into PreviewView's FILL_CENTER viewport so the overlay follows
+     * the visible camera crop instead of treating image coordinates as screen coordinates.
+     */
+    private fun mapLandmarkToPreview(
+        x: Float,
+        y: Float,
+        imageWidth: Int,
+        imageHeight: Int,
+        rotationDegrees: Int,
+        viewWidth: Int,
+        viewHeight: Int
+    ): Pair<Float, Float> {
+        val rotation = ((rotationDegrees % 360) + 360) % 360
+        val rotated = rotation == 90 || rotation == 270
+        val uprightWidth = if (rotated) imageHeight.toFloat() else imageWidth.toFloat()
+        val uprightHeight = if (rotated) imageWidth.toFloat() else imageHeight.toFloat()
+
+        val scale = maxOf(viewWidth / uprightWidth, viewHeight / uprightHeight)
+        val scaledWidth = uprightWidth * scale
+        val scaledHeight = uprightHeight * scale
+        val offsetX = (viewWidth - scaledWidth) * 0.5f
+        val offsetY = (viewHeight - scaledHeight) * 0.5f
+
+        val screenX = (x * scaledWidth + offsetX) / viewWidth
+        val screenY = (y * scaledHeight + offsetY) / viewHeight
+        return screenX.coerceIn(0f, 1f) to screenY.coerceIn(0f, 1f)
     }
 
     private fun updatePerformanceMetrics(frameStart: Long) {
