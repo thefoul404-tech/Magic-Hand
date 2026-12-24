@@ -21,6 +21,8 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.camera.view.transform.CoordinateTransform
+import androidx.camera.view.transform.ImageProxyTransformFactory
 import androidx.core.content.ContextCompat
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -40,6 +42,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var diagnosticsText: TextView
     private lateinit var flashButton: Button
     private lateinit var overlay: MagicOverlayView
+    private val imageProxyTransformFactory = ImageProxyTransformFactory().apply {
+        isUsingCropRect = true
+        isUsingRotationDegrees = true
+    }
     private var activeCamera: Camera? = null
     private var flashEnabled = false
     private lateinit var cameraExecutor: ExecutorService
@@ -197,47 +203,51 @@ class MainActivity : ComponentActivity() {
             val hand = result.landmarks().firstOrNull()
 
             if (hand != null && hand.size > 17) {
+                // MediaPipe landmarks are normalized in the rotated image space.
+                // Convert them to pixels in that same space before applying CameraX's
+                // official ImageProxy -> PreviewView transform.
+                val previewTransform = previewView.outputTransform ?: return
+                val sourceTransform = imageProxyTransformFactory.getOutputTransform(image)
+                val coordinateTransform = CoordinateTransform(sourceTransform, previewTransform)
+
+                val rotation = ((image.imageInfo.rotationDegrees % 360) + 360) % 360
+                val rotated = rotation == 90 || rotation == 270
+                val landmarkWidth = if (rotated) image.height.toFloat() else image.width.toFloat()
+                val landmarkHeight = if (rotated) image.width.toFloat() else image.height.toFloat()
+
                 val points = intArrayOf(0, 5, 9, 13, 17)
-                var x = 0f
-                var y = 0f
-                for (point in points) {
-                    x += hand[point].x()
-                    y += hand[point].y()
-                }
-                val palmWidth = sqrt(
-                    (hand[5].x() - hand[17].x()) * (hand[5].x() - hand[17].x()) +
-                    (hand[5].y() - hand[17].y()) * (hand[5].y() - hand[17].y())
-                )
-                val viewWidth = previewView.width.coerceAtLeast(1)
-                val viewHeight = previewView.height.coerceAtLeast(1)
-                val mappedPoints = points.map { point ->
-                    mapLandmarkToPreview(
-                        hand[point].x(),
-                        hand[point].y(),
-                        image.width,
-                        image.height,
-                        image.imageInfo.rotationDegrees,
-                        viewWidth,
-                        viewHeight
+                val mappedPoints = points.map { index ->
+                    val point = floatArrayOf(
+                        hand[index].x() * landmarkWidth,
+                        hand[index].y() * landmarkHeight
                     )
+                    coordinateTransform.mapPoints(point)
+                    point
                 }
-                val centerX = mappedPoints.sumOf { it.first.toDouble() }.toFloat() / mappedPoints.size
-                val centerY = mappedPoints.sumOf { it.second.toDouble() }.toFloat() / mappedPoints.size
 
-                val mappedThumbSide = mapLandmarkToPreview(
-                    hand[5].x(), hand[5].y(), image.width, image.height,
-                    image.imageInfo.rotationDegrees, viewWidth, viewHeight
+                val centerX = mappedPoints.sumOf { it[0].toDouble() }.toFloat() / mappedPoints.size
+                val centerY = mappedPoints.sumOf { it[1].toDouble() }.toFloat() / mappedPoints.size
+                val thumbSide = floatArrayOf(
+                    hand[5].x() * landmarkWidth,
+                    hand[5].y() * landmarkHeight
                 )
-                val mappedPinkySide = mapLandmarkToPreview(
-                    hand[17].x(), hand[17].y(), image.width, image.height,
-                    image.imageInfo.rotationDegrees, viewWidth, viewHeight
+                val pinkySide = floatArrayOf(
+                    hand[17].x() * landmarkWidth,
+                    hand[17].y() * landmarkHeight
                 )
+                coordinateTransform.mapPoints(thumbSide)
+                coordinateTransform.mapPoints(pinkySide)
                 val screenPalmWidth = sqrt(
-                    ((mappedThumbSide.first - mappedPinkySide.first) * viewWidth).let { it * it } +
-                    ((mappedThumbSide.second - mappedPinkySide.second) * viewHeight).let { it * it }
-                ) / viewWidth
+                    (thumbSide[0] - pinkySide[0]) * (thumbSide[0] - pinkySide[0]) +
+                    (thumbSide[1] - pinkySide[1]) * (thumbSide[1] - pinkySide[1])
+                ) / previewView.width.coerceAtLeast(1)
 
-                overlay.updatePalm(centerX, centerY, screenPalmWidth, true)
+                overlay.updatePalm(
+                    (centerX / previewView.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                    (centerY / previewView.height.coerceAtLeast(1)).coerceIn(0f, 1f),
+                    screenPalmWidth,
+                    true
+                )
                 setStatus("MAGIC HANDS • TANGAN TERDETEKSI")
             } else {
                 overlay.updatePalm(0f, 0f, 0f, false)
@@ -250,36 +260,6 @@ class MainActivity : ComponentActivity() {
             image.close()
             updatePerformanceMetrics(frameStart)
         }
-    }
-
-    /**
-     * MediaPipe landmarks are normalized in the rotated image coordinate space.
-     * Map that space into PreviewView's FILL_CENTER viewport so the overlay follows
-     * the visible camera crop instead of treating image coordinates as screen coordinates.
-     */
-    private fun mapLandmarkToPreview(
-        x: Float,
-        y: Float,
-        imageWidth: Int,
-        imageHeight: Int,
-        rotationDegrees: Int,
-        viewWidth: Int,
-        viewHeight: Int
-    ): Pair<Float, Float> {
-        val rotation = ((rotationDegrees % 360) + 360) % 360
-        val rotated = rotation == 90 || rotation == 270
-        val uprightWidth = if (rotated) imageHeight.toFloat() else imageWidth.toFloat()
-        val uprightHeight = if (rotated) imageWidth.toFloat() else imageHeight.toFloat()
-
-        val scale = maxOf(viewWidth / uprightWidth, viewHeight / uprightHeight)
-        val scaledWidth = uprightWidth * scale
-        val scaledHeight = uprightHeight * scale
-        val offsetX = (viewWidth - scaledWidth) * 0.5f
-        val offsetY = (viewHeight - scaledHeight) * 0.5f
-
-        val screenX = (x * scaledWidth + offsetX) / viewWidth
-        val screenY = (y * scaledHeight + offsetY) / viewHeight
-        return screenX.coerceIn(0f, 1f) to screenY.coerceIn(0f, 1f)
     }
 
     private fun updatePerformanceMetrics(frameStart: Long) {
